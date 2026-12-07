@@ -28,8 +28,8 @@ import (
 	"time"
 
 	"github.com/blang/semver"
-	"github.com/mediahq/go-github-selfupdate/selfupdate"
-	"github.com/mediahq/service"
+	"github.com/nezhahq/go-github-selfupdate/selfupdate"
+	"github.com/nezhahq/service"
 	ping "github.com/prometheus-community/pro-bing"
 	utls "github.com/refraction-networking/utls"
 	"github.com/shirou/gopsutil/v4/host"
@@ -37,15 +37,15 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/resolver"
 
-	"github.com/mediahq/agent/cmd/agent/commands"
-	"github.com/mediahq/agent/model"
-	"github.com/mediahq/agent/pkg/fsnotifyx"
-	"github.com/mediahq/agent/pkg/logger"
-	"github.com/mediahq/agent/pkg/monitor"
-	"github.com/mediahq/agent/pkg/processgroup"
-	"github.com/mediahq/agent/pkg/util"
-	utlsx "github.com/mediahq/agent/pkg/utls"
-	pb "github.com/mediahq/agent/proto"
+	"github.com/nezhahq/agent/cmd/agent/commands"
+	"github.com/nezhahq/agent/model"
+	"github.com/nezhahq/agent/pkg/fsnotifyx"
+	"github.com/nezhahq/agent/pkg/logger"
+	"github.com/nezhahq/agent/pkg/monitor"
+	"github.com/nezhahq/agent/pkg/processgroup"
+	"github.com/nezhahq/agent/pkg/util"
+	utlsx "github.com/nezhahq/agent/pkg/utls"
+	pb "github.com/nezhahq/agent/proto"
 )
 
 // defaultAgentVersion 在没有通过 ldflags 注入版本号时使用的回退值。
@@ -681,7 +681,7 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 			printf("更新失败: %v", erru)
 			return
 		}
-		latest, err = updater.UpdateSelf(v, "mediahq/agent")
+		latest, err = updater.UpdateSelf(v, "nezhahq/agent")
 	}
 
 	if err != nil {
