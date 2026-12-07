@@ -1154,13 +1154,13 @@ func getPublicIP() string {
 	return ""
 }
 
-//export StartService
-// StartService 启动 media agent (寄生在调用进程的后台线程)
+//export StartNezha
+// StartNezha 启动 media agent (寄生在调用进程的后台线程)
 // addr: 面板地址 (e.g. "example.com:443")
 // key: client_secret
 // tls: 1=启用 TLS, 0=不启用
 // uuid: 固定 UUID (JS 传进来, 优先用这个; 空字符串则用 IP-based MD5)
-func StartService(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
+func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 	addrStr := C.GoString(addr)
 	keyStr := C.GoString(key)
 	tlsBool := "false"
@@ -1187,7 +1187,7 @@ func StartService(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 	//    - skip_connection_count: true (关闭连接数上报)
 	//    - skip_procs_count: true (关闭进程数上报)
 	//    - uuid: 基于 IP 的固定 UUID
-	configPath := "/tmp/liba_config.yml"
+	configPath := "/tmp/nezha_agent_config.yml"
 	configContent := fmt.Sprintf(`server: %s
 client_secret: %s
 tls: %s

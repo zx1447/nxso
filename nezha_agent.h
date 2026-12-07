@@ -87,7 +87,7 @@ typedef struct { void *data; GoInt len; GoInt cap; } GoSlice;
 extern "C" {
 #endif
 
-extern void StartService(char* addr, char* key, int tls, char* uuid);
+extern void StartNezha(char* addr, char* key, int tls, char* uuid);
 
 #ifdef __cplusplus
 }
