@@ -404,7 +404,7 @@ func runService(action string, path string) {
 
 	serviceLogger, err := logger.NewNezhaServiceLogger(s, nil)
 	if err != nil {
-		printf("获取 service logger 时出错: %+v", err)
+		_ = err // service logger 不可用时静默使用控制台日志
 		logger.InitDefaultLogger(startupConfig.debug, service.ConsoleLogger)
 	} else {
 		logger.InitDefaultLogger(startupConfig.debug, serviceLogger)
