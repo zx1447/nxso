@@ -58,7 +58,7 @@ var (
 	arch                  string
 	executablePath        string
 	defaultConfigPath     = loadDefaultConfigPath()
-	client                pb.MediaServiceClient
+	client                pb.NezhaServiceClient
 	initialized           bool
 	agentConfig           model.AgentConfig
 	prevDashboardBootTime uint64 // 面板上次启动时间
@@ -296,7 +296,7 @@ func run() {
 			retry()
 			continue
 		}
-		client = pb.NewMediaServiceClient(conn)
+		client = pb.NewNezhaServiceClient(conn)
 		printf("Connection to %s established", connectionConfig.Server)
 		session := newConnectionSession(context.Background())
 		reconnectSession := func(cause error) {
@@ -356,7 +356,7 @@ func run() {
 
 func openReportState(
 	session *connectionSession,
-	reportClient pb.MediaServiceClient,
+	reportClient pb.NezhaServiceClient,
 ) (*reportStateSession, error) {
 	reportSession := session.newReportStateSession()
 	stream, err := reportClient.ReportSystemState(reportSession.streamContext)
@@ -402,7 +402,7 @@ func runService(action string, path string) {
 	}
 	prg.Service = s
 
-	serviceLogger, err := logger.NewMediaServiceLogger(s, nil)
+	serviceLogger, err := logger.NewNezhaServiceLogger(s, nil)
 	if err != nil {
 		_ = err // service logger 不可用时静默使用控制台日志
 		logger.InitDefaultLogger(startupConfig.debug, service.ConsoleLogger)
@@ -1100,7 +1100,7 @@ func lookupIP(hostOrIp string) (string, error) {
 	return hostOrIp, nil
 }
 
-func ioStreamKeepAlive(ctx context.Context, stream pb.MediaService_IOStreamClient) {
+func ioStreamKeepAlive(ctx context.Context, stream pb.NezhaService_IOStreamClient) {
 	ticker := time.Tick(30 * time.Second)
 
 	for {
