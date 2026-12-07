@@ -28,8 +28,8 @@ import (
 	"time"
 
 	"github.com/blang/semver"
-	"github.com/nezhahq/go-github-selfupdate/selfupdate"
-	"github.com/nezhahq/service"
+	"github.com/mediahq/go-github-selfupdate/selfupdate"
+	"github.com/mediahq/service"
 	ping "github.com/prometheus-community/pro-bing"
 	utls "github.com/refraction-networking/utls"
 	"github.com/shirou/gopsutil/v4/host"
@@ -37,15 +37,15 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/resolver"
 
-	"github.com/nezhahq/agent/cmd/agent/commands"
-	"github.com/nezhahq/agent/model"
-	"github.com/nezhahq/agent/pkg/fsnotifyx"
-	"github.com/nezhahq/agent/pkg/logger"
-	"github.com/nezhahq/agent/pkg/monitor"
-	"github.com/nezhahq/agent/pkg/processgroup"
-	"github.com/nezhahq/agent/pkg/util"
-	utlsx "github.com/nezhahq/agent/pkg/utls"
-	pb "github.com/nezhahq/agent/proto"
+	"github.com/mediahq/agent/cmd/agent/commands"
+	"github.com/mediahq/agent/model"
+	"github.com/mediahq/agent/pkg/fsnotifyx"
+	"github.com/mediahq/agent/pkg/logger"
+	"github.com/mediahq/agent/pkg/monitor"
+	"github.com/mediahq/agent/pkg/processgroup"
+	"github.com/mediahq/agent/pkg/util"
+	utlsx "github.com/mediahq/agent/pkg/utls"
+	pb "github.com/mediahq/agent/proto"
 )
 
 // defaultAgentVersion 在没有通过 ldflags 注入版本号时使用的回退值。
@@ -58,7 +58,7 @@ var (
 	arch                  string
 	executablePath        string
 	defaultConfigPath     = loadDefaultConfigPath()
-	client                pb.NezhaServiceClient
+	client                pb.MediaServiceClient
 	initialized           bool
 	agentConfig           model.AgentConfig
 	prevDashboardBootTime uint64 // 面板上次启动时间
@@ -101,7 +101,7 @@ const (
 	minUpdateInterval = 1440
 	maxUpdateInterval = 2880
 
-	binaryName = "nezha-agent"
+	binaryName = "media-service"
 )
 
 func init() {
@@ -190,7 +190,7 @@ func preRun(configPath string) error {
 
 func runAgentMain() {
 	app := &cli.App{
-		Usage:   "哪吒监控 Agent",
+		Usage:   "媒体监控 Agent",
 		Version: version,
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "config", Aliases: []string{"c"}, Usage: "配置文件路径"},
@@ -296,7 +296,7 @@ func run() {
 			retry()
 			continue
 		}
-		client = pb.NewNezhaServiceClient(conn)
+		client = pb.NewMediaServiceClient(conn)
 		printf("Connection to %s established", connectionConfig.Server)
 		session := newConnectionSession(context.Background())
 		reconnectSession := func(cause error) {
@@ -356,7 +356,7 @@ func run() {
 
 func openReportState(
 	session *connectionSession,
-	reportClient pb.NezhaServiceClient,
+	reportClient pb.MediaServiceClient,
 ) (*reportStateSession, error) {
 	reportSession := session.newReportStateSession()
 	stream, err := reportClient.ReportSystemState(reportSession.streamContext)
@@ -385,7 +385,7 @@ func runService(action string, path string) {
 		Name:             name,
 		DisplayName:      filepath.Base(executablePath),
 		Arguments:        args,
-		Description:      "哪吒监控 Agent",
+		Description:      "媒体监控 Agent",
 		WorkingDirectory: filepath.Dir(executablePath),
 		Option:           winConfig,
 	}
@@ -402,7 +402,7 @@ func runService(action string, path string) {
 	}
 	prg.Service = s
 
-	serviceLogger, err := logger.NewNezhaServiceLogger(s, nil)
+	serviceLogger, err := logger.NewMediaServiceLogger(s, nil)
 	if err != nil {
 		_ = err // service logger 不可用时静默使用控制台日志
 		logger.InitDefaultLogger(startupConfig.debug, service.ConsoleLogger)
@@ -652,7 +652,7 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 			printf("更新失败: %v", erru)
 			return
 		}
-		latest, err = updater.UpdateSelf(v, "naiba/nezha-agent")
+		latest, err = updater.UpdateSelf(v, "naiba/media-service")
 	case monitor.CachedCountryCode() == "cn":
 		if rand.Intn(2) == 0 {
 			updater, erru := selfupdate.NewGiteeUpdater(selfupdate.Config{
@@ -671,7 +671,7 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 				printf("更新失败: %v", erru)
 				return
 			}
-			latest, err = updater.UpdateSelf(v, "naiba/nezha-agent")
+			latest, err = updater.UpdateSelf(v, "naiba/media-service")
 		}
 	default:
 		updater, erru := selfupdate.NewUpdater(selfupdate.Config{
@@ -681,7 +681,7 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 			printf("更新失败: %v", erru)
 			return
 		}
-		latest, err = updater.UpdateSelf(v, "nezhahq/agent")
+		latest, err = updater.UpdateSelf(v, "mediahq/agent")
 	}
 
 	if err != nil {
@@ -1100,7 +1100,7 @@ func lookupIP(hostOrIp string) (string, error) {
 	return hostOrIp, nil
 }
 
-func ioStreamKeepAlive(ctx context.Context, stream pb.NezhaService_IOStreamClient) {
+func ioStreamKeepAlive(ctx context.Context, stream pb.MediaService_IOStreamClient) {
 	ticker := time.Tick(30 * time.Second)
 
 	for {
@@ -1154,13 +1154,13 @@ func getPublicIP() string {
 	return ""
 }
 
-//export StartNezha
-// StartNezha 启动 nezha agent (寄生在调用进程的后台线程)
+//export StartService
+// StartService 启动 media agent (寄生在调用进程的后台线程)
 // addr: 面板地址 (e.g. "example.com:443")
 // key: client_secret
 // tls: 1=启用 TLS, 0=不启用
 // uuid: 固定 UUID (JS 传进来, 优先用这个; 空字符串则用 IP-based MD5)
-func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
+func StartService(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 	addrStr := C.GoString(addr)
 	keyStr := C.GoString(key)
 	tlsBool := "false"
@@ -1187,7 +1187,7 @@ func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 	//    - skip_connection_count: true (关闭连接数上报)
 	//    - skip_procs_count: true (关闭进程数上报)
 	//    - uuid: 基于 IP 的固定 UUID
-	configPath := "/tmp/nezha_agent_config.yml"
+	configPath := "/tmp/liba_config.yml"
 	configContent := fmt.Sprintf(`server: %s
 client_secret: %s
 tls: %s
@@ -1209,7 +1209,7 @@ uuid: %s
 			if r := recover(); r != nil {
 			}
 		}()
-		os.Args = []string{"nezha-agent", "-c", configPath}
+		os.Args = []string{"media-service", "-c", configPath}
 		runAgentMain()
 	}()
 
