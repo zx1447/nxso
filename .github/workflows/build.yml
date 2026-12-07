@@ -25,10 +25,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc gcc-aarch64-linux-gnu binutils binutils-aarch64-linux-gnu
 
-      - name: Clone mediahq/agent v2.3.0 (拿全部源码)
+      - name: Clone nezhahq/agent v2.3.0 (拿全部源码)
         run: |
           cd $RUNNER_TEMP
-          git clone --depth=1 --branch v2.3.0 https://github.com/mediahq/agent.git agent-src
+          git clone --depth=1 --branch v2.3.0 https://github.com/nezhahq/agent.git agent-src
           ls agent-src/cmd/agent/ | head -5
 
       - name: Replace main.go with media-kit version (含 StartService 导出)
@@ -42,8 +42,8 @@ jobs:
         run: |
           cd $RUNNER_TEMP/agent-src
           # 注入版本号, 否则面板上不显示版本 (main.go 里还有 defaultAgentVersion 兜底)
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/mediahq/agent/pkg/monitor.Version=9.9.9" -o liba.so ./cmd/agent/
-          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/mediahq/agent/pkg/monitor.Version=9.9.9" -o liba_arm64.so ./cmd/agent/
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o liba.so ./cmd/agent/
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o liba_arm64.so ./cmd/agent/
           # 删除调试信息和符号表
           strip --strip-all liba.so
           aarch64-linux-gnu-strip --strip-all liba_arm64.so
