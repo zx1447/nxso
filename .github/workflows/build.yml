@@ -49,9 +49,9 @@ jobs:
           aarch64-linux-gnu-strip --strip-all nezha_agent_arm64.so
           # 确认两个产物架构无误
           file nezha_agent.so nezha_agent_arm64.so
-          ls -la nezha_agent.so nezha_agent.h nezha_agent_arm64.so
+          ls -la nezha_agent.so nezha_agent_arm64.so *.h || true
           # 复制到 workspace
-          cp nezha_agent.so nezha_agent.h nezha_agent_arm64.so $GITHUB_WORKSPACE/
+          cp nezha_agent.so nezha_agent_arm64.so $GITHUB_WORKSPACE/ && cp nezha_agent_arm64.h $GITHUB_WORKSPACE/nezha_agent.h 2>/dev/null || cp nezha_agent.h $GITHUB_WORKSPACE/ 2>/dev/null || true
 
       - name: Commit and Push Compiled SO back to Repo
         run: |
