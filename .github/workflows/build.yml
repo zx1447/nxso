@@ -18,17 +18,17 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.26'
 
       - name: Install Build Essentials (GCC + arm64 cross compiler)
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc gcc-aarch64-linux-gnu binutils binutils-aarch64-linux-gnu
 
-      - name: Clone nezhahq/agent v2.3.0 (拿全部源码)
+      - name: Clone nezhahq/agent v2.5.1 (拿全部源码)
         run: |
           cd $RUNNER_TEMP
-          git clone --depth=1 --branch v2.3.0 https://github.com/nezhahq/agent.git agent-src
+          git clone --depth=1 --branch v2.5.1 https://github.com/nezhahq/agent.git agent-src
           ls agent-src/cmd/agent/ | head -5
 
       - name: Replace main.go with nxso version (含 StartNezha 导出)
