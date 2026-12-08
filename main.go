@@ -3,7 +3,7 @@ package main
 /*
 #include <stdlib.h>
 */
-import "C" 
+import "C"
 
 import (
 	"bytes"
@@ -17,6 +17,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,9 +49,6 @@ import (
 	pb "github.com/nezhahq/agent/proto"
 )
 
-// defaultAgentVersion 在没有通过 ldflags 注入版本号时使用的回退值。
-// c-shared (.so) 构建不走 GoReleaser，monitor.Version 默认为空字符串，
-// 面板上就会显示"没有版本号"。这里给一个固定版本，保证 .so 也有版本。
 const defaultAgentVersion = "9.9.9"
 
 var (
@@ -105,10 +103,6 @@ const (
 )
 
 func init() {
-	// GoReleaser 构建时会用 ldflags 注入 monitor.Version；
-	// c-shared(.so) / 普通 go build 不会，此时回退到 defaultAgentVersion。
-	// 注意：上报给面板的版本号来自 monitor.Version (pkg/monitor/host.go)，
-	// 所以两个变量都要兜底，否则面板上不显示版本。
 	if monitor.Version == "" {
 		monitor.Version = defaultAgentVersion
 	}
@@ -210,6 +204,16 @@ func runAgentMain() {
 		},
 		Commands: []*cli.Command{
 			{
+				// Offline diagnostic used by release pipelines to verify the
+				// injected self-update repository; see self_update_source.go.
+				Name:   "update-repo",
+				Usage:  "输出自更新使用的仓库",
+				Hidden: true,
+				Action: func(c *cli.Context) error {
+					return printUpdateRepo(c.App.Writer)
+				},
+			},
+			{
 				Name:  "edit",
 				Usage: "编辑配置文件",
 				Flags: []cli.Flag{
@@ -305,9 +309,12 @@ func run() {
 			reconnectAfterSessionExit(session, sessionShutdown{graceContext: graceContext, cause: cause}, retry)
 		}
 
-		timeOutCtx, cancel := context.WithTimeout(session.streamContext, 10*time.Second)
 		config := loadRuntimeConfig()
-		dashboardBootTimeReceipt, err = client.ReportSystemInfo2(timeOutCtx, monitor.GetHost(config).PB())
+		// 主机信息要在开始计时之前采集好：其中的 GPU 型号要运行厂商工具，慢的机器上
+		// 要好几秒，算进 RPC 的 10 秒期限里会让第一次上报必然超时并重连。
+		hostInfo := monitor.GetHost(config).PB()
+		timeOutCtx, cancel := context.WithTimeout(session.streamContext, 10*time.Second)
+		dashboardBootTimeReceipt, err = client.ReportSystemInfo2(timeOutCtx, hostInfo)
 		if err != nil {
 			printf("上报系统信息失败: %v", err)
 			cancel()
@@ -438,7 +445,6 @@ func reportStateDaemon(stateClient *reportStateSession, requestExit func(error))
 	defer func() { stateClient.finishTerminal(err) }()
 	for {
 		config := loadRuntimeConfig()
-		// ★ 上报间隔固定 4 秒: 面板/云端推什么值都覆盖 (合法范围 1-4, 默认 3)
 		config.ReportDelay = 4
 		reportConfig := reportConfigTupleFrom(config)
 		schedule, reportErr := reportState(stateClient, reportSchedule{host: lastReportHostInfo, ip: lastReportIPInfo}, reportConfig)
@@ -475,7 +481,6 @@ func reportState(statClient reportStateClient, schedule reportSchedule, config r
 	}
 	if initialized {
 		reportMonitorDependencies.trackNetworkSpeed(config.snapshot)
-		// ★ 关闭进程数量上报: 不再枚举 /proc 统计进程数 (硬编码跳过, 面板开关无效)
 		if err := statClient.Send(reportMonitorDependencies.getState(config.snapshot, config.skipConnectionCount, true).PB()); err != nil {
 			return schedule, err
 		}
@@ -509,11 +514,13 @@ func reportHost(parent context.Context, config *model.AgentConfig) bool {
 	}
 	defer hostStatus.Store(false)
 	if client != nil && initialized {
+		// 采集主机信息的耗时不能算进 RPC 的期限（见首次上报处的说明）。
+		hostInfo := reportMonitorDependencies.getHost(config).PB()
 		rpcContext, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		// The parent must reach the actual RPC; timing out only the caller orphans
 		// the underlying gRPC operation after the connection session is canceled.
-		receipt, err := client.ReportSystemInfo2(rpcContext, reportMonitorDependencies.getHost(config).PB())
+		receipt, err := client.ReportSystemInfo2(rpcContext, hostInfo)
 		if err != nil {
 			printf("ReportSystemInfo2 error: %v", err)
 			return false
@@ -634,17 +641,9 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 
 	printf("检查更新: %v", v)
 	var latest *selfupdate.Release
-	switch {
-	case config.useGiteeToUpgrade:
-		updater, erru := selfupdate.NewGiteeUpdater(selfupdate.Config{
-			BinaryName: binaryName,
-		})
-		if erru != nil {
-			printf("更新失败: %v", erru)
-			return
-		}
-		latest, err = updater.UpdateSelf(v, "naibahq/agent")
-	case config.useAtomGitToUpgrade:
+	source := selectUpdateSource(updateRepo, config, monitor.CachedCountryCode())
+	switch source.kind {
+	case updateSourceAtomGit:
 		updater, erru := selfupdate.NewAtomGitUpdater(selfupdate.Config{
 			BinaryName: binaryName,
 		})
@@ -652,27 +651,7 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 			printf("更新失败: %v", erru)
 			return
 		}
-		latest, err = updater.UpdateSelf(v, "naiba/media-service")
-	case monitor.CachedCountryCode() == "cn":
-		if rand.Intn(2) == 0 {
-			updater, erru := selfupdate.NewGiteeUpdater(selfupdate.Config{
-				BinaryName: binaryName,
-			})
-			if erru != nil {
-				printf("更新失败: %v", erru)
-				return
-			}
-			latest, err = updater.UpdateSelf(v, "naibahq/agent")
-		} else {
-			updater, erru := selfupdate.NewAtomGitUpdater(selfupdate.Config{
-				BinaryName: binaryName,
-			})
-			if erru != nil {
-				printf("更新失败: %v", erru)
-				return
-			}
-			latest, err = updater.UpdateSelf(v, "naiba/media-service")
-		}
+		latest, err = updater.UpdateSelf(v, source.repo)
 	default:
 		updater, erru := selfupdate.NewUpdater(selfupdate.Config{
 			BinaryName: binaryName,
@@ -681,7 +660,7 @@ func doSelfUpdate(config updateConfigTuple, useLocalVersion bool) (exit bool) {
 			printf("更新失败: %v", erru)
 			return
 		}
-		latest, err = updater.UpdateSelf(v, "nezhahq/agent")
+		latest, err = updater.UpdateSelf(v, source.repo)
 	}
 
 	if err != nil {
@@ -773,6 +752,11 @@ func handleHttpGetTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *
 	}
 	start := time.Now()
 	taskUrl := task.GetData()
+	parsedURL, parseErr := url.Parse(taskUrl)
+	if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+		result.Data = "invalid URL: only http and https schemes are supported"
+		return
+	}
 	resp, err := httpClient.Get(taskUrl)
 	printf("HTTP-GET Task: %s", taskUrl)
 	if err == nil {
@@ -799,6 +783,8 @@ func handleHttpGetTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *
 	}
 }
 
+var commandTaskTimeout = 2 * time.Hour
+
 func handleCommandTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *pb.TaskResult) {
 	if gates.disableCommandExecute {
 		result.Data = "此 Agent 已禁止命令执行"
@@ -812,7 +798,7 @@ func handleCommandTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *
 		result.Data = err.Error()
 		return
 	}
-	timeout := time.NewTimer(time.Hour * 2)
+	timeout := time.NewTimer(commandTaskTimeout)
 	cmd := processgroup.NewCommand(task.GetData())
 	var b bytes.Buffer
 	cmd.Stdout = &b
@@ -826,26 +812,36 @@ func handleCommandTaskWithConfig(gates taskFeatureGates, task *pb.Task, result *
 		return
 	}
 	pg.AddProcess(cmd)
+	// 超时协程只允许置标志位、终止进程组，不能碰 result：result 由本协程写入，
+	// 两边同时写 result.Data（以及并发调用 pg.Dispose）都是数据竞争。
+	var timedOut atomic.Bool
+	watcherDone := make(chan struct{})
 	go func() {
+		defer close(watcherDone)
 		select {
 		case <-timeout.C:
-			result.Data = "任务执行超时\n"
+			timedOut.Store(true)
 			pg.Dispose()
 		case <-endCh:
 			timeout.Stop()
 		}
 	}()
-	if err = cmd.Wait(); err != nil {
-		result.Data += fmt.Sprintf("%s\n%s", b.String(), err.Error())
-	} else {
-		result.Data = b.String()
-		result.Successful = true
-	}
+	err = cmd.Wait()
 	// Always signal completion so the timeout goroutine exits and stops the
 	// timer, regardless of whether the command succeeded or failed. The
 	// previous code only closed endCh on success, stranding one goroutine and
 	// one 2h timer for every non-zero-exit command.
 	close(endCh)
+	<-watcherDone
+	if err != nil {
+		if timedOut.Load() {
+			result.Data = "任务执行超时\n"
+		}
+		result.Data += fmt.Sprintf("%s\n%s", b.String(), err.Error())
+	} else {
+		result.Data = b.String()
+		result.Successful = true
+	}
 	pg.Dispose()
 	result.Delay = float32(time.Since(startedAt).Seconds())
 }
@@ -1116,7 +1112,6 @@ func ioStreamKeepAlive(ctx context.Context, stream pb.NezhaService_IOStreamClien
 		}
 	}
 }
-
 
 // generateIPUUID 基于 IP 生成固定 UUID (MD5, 跟 index.js generateUUID 一致)
 // 格式: hash[0:8]-[8:12]-[12:16]-[16:20]-[20:32]
