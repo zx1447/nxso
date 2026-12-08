@@ -1,0 +1,29 @@
+name: Check cfso update
+on:
+  schedule:
+    - cron: '0 3 1 1,7 *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cfso
+      - name: Check latest and update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST=$(curl -s https://api.github.com/repos/cloudflare/cloudflared/releases/latest | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4)
+          echo "cloudflared=$LATEST"
+          sed -i -E "s|go get github.com/cloudflare/cloudflared@[^ ]+|go get github.com/cloudflare/cloudflared@$LATEST|" .github/workflows/build.yml
+          if git diff --quiet; then echo "already latest"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/build.yml
+          git commit -m "chore: update cloudflared $LATEST"
+          git push origin cfso
+          gh workflow run build.yml --ref cfso
