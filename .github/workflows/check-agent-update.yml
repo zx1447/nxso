@@ -1,0 +1,28 @@
+name: check-agent-update
+on:
+  schedule:
+    - cron: "0 3 1 1,7 *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check latest Nezha agent and rebuild if newer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(curl -s https://api.github.com/repos/nezhahq/agent/releases/latest | grep -o '"tag_name": "[^"]*"' | cut -d'"' -f4)
+          current=$(grep -o 'agent v[0-9.]*' .github/workflows/build.yml | head -1 | cut -d' ' -f2)
+          echo "current=$current latest=$latest"
+          if [ -z "$latest" ] || [ "$latest" = "$current" ]; then echo "no update"; exit 0; fi
+          sed -i "s/$current/$latest/g" .github/workflows/build.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/build.yml
+          git commit -m "ci: update Nezha agent to $latest"
+          git push
+          gh workflow run build.yml --ref main
