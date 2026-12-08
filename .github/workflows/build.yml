@@ -18,7 +18,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache: false
 
       - name: Install Build Tools
@@ -29,7 +29,17 @@ jobs:
       - name: Download Dependencies
         run: |
           cd "$GITHUB_WORKSPACE"
-          go get github.com/cloudflare/cloudflared@3a2b45c2a511
+          CF_COMMIT="735442ba3f83"
+          CF_GOMOD=$(curl -fsSL "https://raw.githubusercontent.com/cloudflare/cloudflared/$CF_COMMIT/go.mod")
+          QUIC_REPLACE=$(printf '%s\n' "$CF_GOMOD" | awk '/^replace github\.com\/quic-go\/quic-go =>/{print $4 "@" $5}')
+          if [ -n "$QUIC_REPLACE" ]; then
+            go mod edit -replace "github.com/quic-go/quic-go=$QUIC_REPLACE"
+          fi
+          CLI_REPLACE=$(printf '%s\n' "$CF_GOMOD" | awk '/^replace github\.com\/urfave\/cli\/v2 =>/{print $4 "@" $5}')
+          if [ -n "$CLI_REPLACE" ]; then
+            go mod edit -replace "github.com/urfave/cli/v2=$CLI_REPLACE"
+          fi
+          go get "github.com/cloudflare/cloudflared@$CF_COMMIT"
           go mod tidy
 
       - name: Build bot.so (amd64)

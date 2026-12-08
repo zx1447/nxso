@@ -17,14 +17,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST=$(curl -s https://api.github.com/repos/cloudflare/cloudflared/releases/latest | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4)
-          echo "cloudflared=$LATEST"
-          COMMIT=$(curl -s https://api.github.com/repos/cloudflare/cloudflared/commits/$LATEST | grep -o '"sha": *"[^"]*"' | head -1 | cut -d'"' -f4 | cut -c1-12)
-          sed -i -E "s|go get github.com/cloudflare/cloudflared@[^ ]+|go get github.com/cloudflare/cloudflared@$COMMIT|" .github/workflows/build.yml
+          LATEST=$(git ls-remote --tags --refs https://github.com/cloudflare/cloudflared.git | awk -F'/' '{print $NF}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          COMMIT=$(git ls-remote --tags https://github.com/cloudflare/cloudflared.git "refs/tags/${LATEST}^{}" "refs/tags/${LATEST}" | tail -n 1 | cut -c1-12)
+          echo "cloudflared=$LATEST commit=$COMMIT"
+          if [ -z "$LATEST" ] || [ -z "$COMMIT" ]; then
+            echo "Failed to resolve latest cloudflared tag/commit"
+            exit 1
+          fi
+          sed -i -E "s|CF_COMMIT=\"[^\"]+\"|CF_COMMIT=\"$COMMIT\"|" .github/workflows/build.yml
           if git diff --quiet; then echo "already latest"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add .github/workflows/build.yml
-          git commit -m "chore: update cloudflared $LATEST"
+          git commit -m "chore: update cloudflared $LATEST ($COMMIT)"
           git push origin cfso
           gh workflow run build.yml --ref cfso
