@@ -1,0 +1,31 @@
+name: Check xs update
+on:
+  schedule:
+    - cron: '0 3 1 1,7 *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: xs
+      - name: Check latest and update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          XRAY=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4)
+          SING=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4)
+          echo "xray=$XRAY sing=$SING"
+          sed -i -E "s|Xray-core v[0-9.]+|Xray-core $XRAY|g; s|--branch v[0-9.]+ https://github.com/XTLS/Xray-core.git|--branch $XRAY https://github.com/XTLS/Xray-core.git|" .github/workflows/build-xs.yml
+          sed -i -E "s|sing-box v[0-9.]+|sing-box $SING|g; s|--branch v[0-9.]+ https://github.com/SagerNet/sing-box.git|--branch $SING https://github.com/SagerNet/sing-box.git|; s|constant.Version=v[0-9.]+|constant.Version=$SING|" .github/workflows/build-xs.yml
+          if git diff --quiet; then echo "already latest"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/build-xs.yml
+          git commit -m "chore: update xray $XRAY sing-box $SING"
+          git push origin xs
+          gh workflow run build-xs.yml --ref xs
