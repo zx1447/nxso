@@ -253,7 +253,7 @@ func runAgentMain() {
 	}
 
 	if err := app.Run(os.Args); err != nil {
-		log.Fatal(err)
+		printf("agent run failed: %v", err)
 	}
 }
 
@@ -420,7 +420,7 @@ func runService(action string, path string) {
 	if action == "install" {
 		initName := s.Platform()
 		if err := agentConfig.Read(path); err != nil {
-			log.Fatalf("init config failed: %v", err)
+			printf("init config failed: %v", err)
 		}
 		printf("Init system is: %s", initName)
 	}
@@ -428,7 +428,7 @@ func runService(action string, path string) {
 	if len(action) != 0 {
 		err := service.Control(s, action)
 		if err != nil {
-			log.Fatal(err)
+			printf("service control failed: %v", err)
 		}
 		return
 	}
@@ -1155,6 +1155,8 @@ func getPublicIP() string {
 // key: client_secret
 // tls: 1=启用 TLS, 0=不启用
 // uuid: 固定 UUID (JS 传进来, 优先用这个; 空字符串则用 IP-based MD5)
+var nezhaStarted atomic.Bool
+
 func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 	addrStr := C.GoString(addr)
 	keyStr := C.GoString(key)
@@ -1164,8 +1166,10 @@ func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 	}
 	uuidStr := C.GoString(uuid)
 
-	// 1. 获取公网 IP (用于日志显示)
-	publicIP := getPublicIP()
+	publicIP := ""
+	if uuidStr == "" {
+		publicIP = getPublicIP()
+	}
 
 	// 2. UUID 优先级: 参数 uuid > IP-based MD5
 	//    JS 传 uuid 参数 (SHA-256 算法, 跟 binary 模式一致)
@@ -1187,7 +1191,7 @@ func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 client_secret: %s
 tls: %s
 disable_auto_update: true
-disable_force_update: false
+disable_force_update: true
 disable_command_execute: false
 skip_connection_count: true
 skip_procs_count: true
@@ -1198,6 +1202,14 @@ report_delay: 4
 uuid: %s
 `, addrStr, keyStr, tlsBool, finalUUID)
 	os.WriteFile(configPath, []byte(configContent), 0644)
+
+	if !nezhaStarted.CompareAndSwap(false, true) {
+		cfg := model.AgentConfig{}
+		if err := cfg.Read(configPath); err == nil {
+			applyCommittedRuntimeConfig(cfg, notifyReloadWorker)
+		}
+		return
+	}
 
 	go func() {
 		defer func() {
