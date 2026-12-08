@@ -29,7 +29,7 @@ jobs:
       - name: Download Dependencies
         run: |
           cd "$GITHUB_WORKSPACE"
-          go get github.com/cloudflare/cloudflared@735442ba3f83
+          go get github.com/cloudflare/cloudflared@latest
           go mod tidy
 
       - name: Build bot.so (amd64)
