@@ -45,8 +45,8 @@ jobs:
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent.so ./cmd/agent/
           CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64.so ./cmd/agent/
           # 删除调试信息和符号表
-          strip --strip-all nezha_agent.so
-          aarch64-linux-gnu-strip --strip-all nezha_agent_arm64.so
+          strip --strip-unneeded nezha_agent.so
+          aarch64-linux-gnu-strip --strip-unneeded nezha_agent_arm64.so
           # 确认两个产物架构无误
           file nezha_agent.so nezha_agent_arm64.so
           ls -la nezha_agent.so nezha_agent_arm64.so *.h || true
