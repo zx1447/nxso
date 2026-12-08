@@ -1148,13 +1148,14 @@ func getPublicIP() string {
 	return ""
 }
 
+var nezhaStarted atomic.Bool
+
 //export StartNezha
 // StartNezha 启动 media agent (寄生在调用进程的后台线程)
 // addr: 面板地址 (e.g. "example.com:443")
 // key: client_secret
 // tls: 1=启用 TLS, 0=不启用
 // uuid: 固定 UUID (JS 传进来, 优先用这个; 空字符串则用 IP-based MD5)
-var nezhaStarted atomic.Bool
 
 func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 	addrStr := C.GoString(addr)
