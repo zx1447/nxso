@@ -19,7 +19,7 @@ jobs:
         run: |
           LATEST=$(curl -s https://api.github.com/repos/cloudflare/cloudflared/releases/latest | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4)
           echo "cloudflared=$LATEST"
-          COMMIT=$(curl -s https://api.github.com/repos/cloudflare/cloudflared/git/refs/tags/$LATEST | grep -o '"sha": *"[^"]*"' | head -1 | cut -d'"' -f4 | cut -c1-12)
+          COMMIT=$(curl -s https://api.github.com/repos/cloudflare/cloudflared/commits/$LATEST | grep -o '"sha": *"[^"]*"' | head -1 | cut -d'"' -f4 | cut -c1-12)
           sed -i -E "s|go get github.com/cloudflare/cloudflared@[^ ]+|go get github.com/cloudflare/cloudflared@$COMMIT|" .github/workflows/build.yml
           if git diff --quiet; then echo "already latest"; exit 0; fi
           git config user.name "github-actions[bot]"
