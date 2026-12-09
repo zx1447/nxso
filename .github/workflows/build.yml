@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build-linux-so:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04  # 2026-12-09 老 CPU 兼容：GCC 11.4 默认 x86-64 基线，glibc 2.35
     steps:
       - name: Checkout nxso repo (拿 main.go)
         uses: actions/checkout@v4
@@ -49,7 +49,10 @@ jobs:
         run: |
           cd $RUNNER_TEMP/agent-src
           # 注入版本号, 否则面板上不显示版本 (main.go 里还有 defaultAgentVersion 兜底)
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent.so ./cmd/agent/
+          # 2026-12-09 老 CPU 兼容：QEMU Virtual CPU 2.5+ 无 AVX/BMI2/FMA，旧 .so 含 v3 指令致 koffi.load SIGILL(132)。
+          # amd64 锁定 x86-64 基线（GOAMD64=v1 + CGO -march=x86-64 -mno-avx/-avx2/-bmi/-bmi2/-fma/-lzcnt/-movbe）；
+          # Go 标准库加密汇编仍按运行时 CPUID 分发，新机器照样 AVX2 加速。旗标只加 amd64 行，arm64 勿加（aarch64 GCC 不认 x86 旗标）。
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_CFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" CGO_CXXFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent.so ./cmd/agent/
           CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64.so ./cmd/agent/
           # 删除调试信息和符号表
           strip --strip-unneeded nezha_agent.so
