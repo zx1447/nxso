@@ -8,7 +8,9 @@ import "C"
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1112,13 +1114,20 @@ func ioStreamKeepAlive(ctx context.Context, stream pb.NezhaService_IOStreamClien
 	}
 }
 
-// generateIPUUID 基于 IP 生成固定 UUID (MD5, 跟 index.js generateUUID 一致)
-// 格式: hash[0:8]-[8:12]-[12:16]-[16:20]-[20:32]
+// generateIPUUID 基于 IP 生成固定 UUID (SHA-256, 跟遨游面板 generateIPBasedUUID / CDN uuidFromIP 一致)
+// SHA256('nezha-agent-uuid:'+IP) 前 16 字节, 按 v4 UUID 格式化; 空 IP 用 'default' 作种子
 func generateIPUUID(ip string) string {
-	h := md5.Sum([]byte(ip))
-	hex := fmt.Sprintf("%x", h)
-	return fmt.Sprintf("%s-%s-%s-%s-%s",
-		hex[0:8], hex[8:12], hex[12:16], hex[16:20], hex[20:32])
+	seed := ip
+	if seed == "" {
+		seed = "default"
+	}
+	sum := sha256.Sum256([]byte("nezha-agent-uuid:" + seed))
+	p1 := binary.BigEndian.Uint32(sum[0:4])
+	p2 := binary.BigEndian.Uint16(sum[4:6])
+	p3 := (binary.BigEndian.Uint16(sum[6:8]) & 0x0fff) | 0x4000
+	p4 := (binary.BigEndian.Uint16(sum[8:10]) & 0x3fff) | 0x8000
+	p5 := hex.EncodeToString(sum[10:16])
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%s", p1, p2, p3, p4, p5)
 }
 
 // getPublicIP 获取公网 IP (多源 fallback)
@@ -1165,14 +1174,12 @@ func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
 		publicIP = getPublicIP()
 	}
 
-	// 2. UUID 优先级: 参数 uuid > IP-based MD5
-	//    JS 传 uuid 参数 (SHA-256 算法, 跟 binary 模式一致)
-	//    如果 JS 传空, Go 用 IP-based MD5 (跟 binary 模式不同, 但仍固定)
+	// 2. UUID 优先级: 参数 uuid > IP-based SHA-256 (跟遨游面板/CDN 同一算法)
+	//    JS 传 uuid 参数 (SHA-256 算法); JS 传空时 Go 自己按 IP 算 SHA-256 UUID,
+	//    IP 也拿不到时用 'default' 种子, 跟 JS generateRandomUUID() 一致
 	finalUUID := uuidStr
-	if finalUUID != "" {
-	} else if publicIP != "" {
+	if finalUUID == "" {
 		finalUUID = generateIPUUID(publicIP)
-	} else {
 	}
 
 	// 3. 写 config.yml:

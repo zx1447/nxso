@@ -8,6 +8,13 @@ on:
 permissions:
   contents: write
 
+# 同一分支连续 push 会同时触发多个构建, 旧构建推 .so 时远端已被新构建/新提交移动,
+# 就会 `! [rejected] main -> main (fetch first)` 失败 (2026-12-09 两次失败根因)。
+# 同组只留最新一次运行, 旧的直接取消, 不再白白构建再推失败。
+concurrency:
+  group: build-main-so
+  cancel-in-progress: true
+
 jobs:
   build-linux-so:
     runs-on: ubuntu-latest
@@ -59,5 +66,27 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add nezha_agent.so nezha_agent.h nezha_agent_arm64.so
-          git commit -m "chore: auto-update compiled nezha_agent.so & nezha_agent_arm64.so [skip ci]" || exit 0
-          git push
+          if git diff --cached --quiet; then
+            echo "no .so changes, nothing to push"
+            exit 0
+          fi
+          git commit -m "chore: auto-update compiled nezha_agent.so & nezha_agent_arm64.so [skip ci]"
+          # 远端可能在构建期间又被推了: 拉取重放再推, 最多重试 5 次。
+          # 若重放带入了 main.go / workflow 的新改动, 说明手里的 .so 已过期,
+          # 直接失败等下一次构建, 不要把旧产物硬推上去。
+          for i in 1 2 3 4 5; do
+            if git push; then
+              echo "pushed ok"
+              exit 0
+            fi
+            echo "push rejected, retry $i: fetch + rebase"
+            git fetch origin main
+            BEFORE=$(git rev-parse HEAD)
+            git rebase origin/main || { git rebase --abort; exit 1; }
+            if ! git diff --quiet "$BEFORE" HEAD -- main.go .github/workflows/build.yml; then
+              echo "remote has new main.go/workflow changes, built .so is stale, abort for a fresh run"
+              exit 1
+            fi
+          done
+          echo "push failed after retries"
+          exit 1
