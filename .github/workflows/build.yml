@@ -8,16 +8,13 @@ on:
 permissions:
   contents: write
 
-# 同一分支连续 push 会同时触发多个构建, 旧构建推 .so 时远端已被新构建/新提交移动,
-# 就会 `! [rejected] main -> main (fetch first)` 失败 (2026-12-09 两次失败根因)。
-# 同组只留最新一次运行, 旧的直接取消, 不再白白构建再推失败。
 concurrency:
   group: build-main-so
   cancel-in-progress: true
 
 jobs:
   build-linux-so:
-    runs-on: ubuntu-22.04  # 2026-12-09 老 CPU 兼容：GCC 11.4 默认 x86-64 基线，glibc 2.35
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout nxso repo (拿 main.go)
         uses: actions/checkout@v4
@@ -40,43 +37,50 @@ jobs:
 
       - name: Replace main.go with nxso version (含 StartNezha 导出)
         run: |
-          # 备份原 main.go, 用 nxso 的覆盖
           cp $GITHUB_WORKSPACE/main.go $RUNNER_TEMP/agent-src/cmd/agent/main.go
-          # 看 go.mod
           cat $RUNNER_TEMP/agent-src/go.mod | head -5
 
-      - name: Build nezha_agent.so (linux amd64 + arm64)
+      - name: Build nezha_agent.so (linux amd64 + arm64, x86-64-v1 baseline compatible)
         run: |
           cd $RUNNER_TEMP/agent-src
-          # 注入版本号, 否则面板上不显示版本 (main.go 里还有 defaultAgentVersion 兜底)
-          # 2026-12-09 老 CPU 兼容：QEMU Virtual CPU 2.5+ 无 AVX/BMI2/FMA，旧 .so 含 v3 指令致 koffi.load SIGILL(132)。
-          # amd64 锁定 x86-64 基线（GOAMD64=v1 + CGO -march=x86-64 -mno-avx/-avx2/-bmi/-bmi2/-fma/-lzcnt/-movbe）；
-          # Go 标准库加密汇编仍按运行时 CPUID 分发，新机器照样 AVX2 加速。旗标只加 amd64 行，arm64 勿加（aarch64 GCC 不认 x86 旗标）。
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_CFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" CGO_CXXFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent.so ./cmd/agent/
+          # 显式锁定 GOAMD64=v1 + CGO -march=x86-64 禁用 AVX/AVX2/BMI1/BMI2/FMA，兼容 QEMU Virtual CPU 2.5+ 等老架构 CPU
+          GOAMD64=v1 \
+          CGO_CFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
+          CGO_CXXFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent.so ./cmd/agent/
+
           CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64.so ./cmd/agent/
+
+          # 自检确认 CGO 初始化函数不含 AVX/BMI 指令
+          if objdump -d nezha_agent.so | grep -A 30 -E "<x_cgo_sigaction|<x_cgo_getstackbound|<x_cgo_thread_start" | grep -qE "\b(vmov|vpxor|vzeroupper|vpinsrq|shlx|shrx|sarx|rorx|mulx)\b"; then
+            echo "ERROR: AVX/BMI instructions detected in CGO runtime!"
+            exit 1
+          fi
+
           # 删除调试信息和符号表
           strip --strip-unneeded nezha_agent.so
           aarch64-linux-gnu-strip --strip-unneeded nezha_agent_arm64.so
-          # 确认两个产物架构无误
+
           file nezha_agent.so nezha_agent_arm64.so
-          ls -la nezha_agent.so nezha_agent_arm64.so *.h || true
-          # 复制到 workspace
-          cp nezha_agent.so nezha_agent_arm64.so $GITHUB_WORKSPACE/ && cp nezha_agent_arm64.h $GITHUB_WORKSPACE/nezha_agent.h 2>/dev/null || cp nezha_agent.h $GITHUB_WORKSPACE/ 2>/dev/null || true
+          sha256sum nezha_agent.so | awk '{print $1}' > nezha_agent.so.sha256
+          sha256sum nezha_agent_arm64.so | awk '{print $1}' > nezha_agent_arm64.so.sha256
+          echo "amd64 sha256: $(cat nezha_agent.so.sha256)"
+          echo "arm64 sha256: $(cat nezha_agent_arm64.so.sha256)"
+
+          cp nezha_agent.so nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256 $GITHUB_WORKSPACE/
+          cp nezha_agent_arm64.h $GITHUB_WORKSPACE/nezha_agent.h 2>/dev/null || cp nezha_agent.h $GITHUB_WORKSPACE/ 2>/dev/null || true
 
       - name: Commit and Push Compiled SO back to Repo
         run: |
           cd $GITHUB_WORKSPACE
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add nezha_agent.so nezha_agent.h nezha_agent_arm64.so
+          git add nezha_agent.so nezha_agent.h nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256
           if git diff --cached --quiet; then
             echo "no .so changes, nothing to push"
             exit 0
           fi
-          git commit -m "chore: auto-update compiled nezha_agent.so & nezha_agent_arm64.so [skip ci]"
-          # 远端可能在构建期间又被推了: 拉取重放再推, 最多重试 5 次。
-          # 若重放带入了 main.go / workflow 的新改动, 说明手里的 .so 已过期,
-          # 直接失败等下一次构建, 不要把旧产物硬推上去。
+          git commit -m "chore: auto-update compiled nezha_agent.so & nezha_agent_arm64.so (x86-64-v1 compatible) [skip ci]"
           for i in 1 2 3 4 5; do
             if git push; then
               echo "pushed ok"
