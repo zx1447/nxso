@@ -28,6 +28,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc gcc-aarch64-linux-gnu binutils binutils-aarch64-linux-gnu
+          # musl 交叉工具链（Alpine/musl 环境用，glibc .so 在 musl 上报 __vfprintf_chk symbol not found）
+          cd $RUNNER_TEMP
+          curl -fsSL -o x86_64-linux-musl-cross.tgz https://musl.cc/x86_64-linux-musl-cross.tgz
+          curl -fsSL -o aarch64-linux-musl-cross.tgz https://musl.cc/aarch64-linux-musl-cross.tgz
+          tar xzf x86_64-linux-musl-cross.tgz
+          tar xzf aarch64-linux-musl-cross.tgz
+          $RUNNER_TEMP/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc --version | head -1
+          $RUNNER_TEMP/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc --version | head -1
 
       - name: Clone nezhahq/agent v2.5.1 (拿全部源码)
         run: |
@@ -51,6 +59,14 @@ jobs:
 
           CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64.so ./cmd/agent/
 
+          # musl 版（Alpine 等 musl libc 环境）：CC 换 musl 交叉 gcc，其余参数与 glibc 版一致
+          GOAMD64=v1 \
+          CGO_CFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
+          CGO_CXXFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 CC=$RUNNER_TEMP/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_musl.so ./cmd/agent/
+
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=$RUNNER_TEMP/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64_musl.so ./cmd/agent/
+
           # 自检确认 CGO 初始化函数不含 AVX/BMI 指令
           if objdump -d nezha_agent.so | grep -A 30 -E "<x_cgo_sigaction|<x_cgo_getstackbound|<x_cgo_thread_start" | grep -qE "\b(vmov|vpxor|vzeroupper|vpinsrq|shlx|shrx|sarx|rorx|mulx)\b"; then
             echo "ERROR: AVX/BMI instructions detected in CGO runtime!"
@@ -60,14 +76,23 @@ jobs:
           # 删除调试信息和符号表
           strip --strip-unneeded nezha_agent.so
           aarch64-linux-gnu-strip --strip-unneeded nezha_agent_arm64.so
+          $RUNNER_TEMP/x86_64-linux-musl-cross/bin/x86_64-linux-musl-strip --strip-unneeded nezha_agent_musl.so
+          $RUNNER_TEMP/aarch64-linux-musl-cross/bin/aarch64-linux-musl-strip --strip-unneeded nezha_agent_arm64_musl.so
 
-          file nezha_agent.so nezha_agent_arm64.so
+          file nezha_agent.so nezha_agent_arm64.so nezha_agent_musl.so nezha_agent_arm64_musl.so
+          # musl 版自检：DT_NEEDED 应为 musl libc，且不引用 glibc fortify 符号
+          readelf -d nezha_agent_musl.so | grep NEEDED || true
+          if nm -D nezha_agent_musl.so 2>/dev/null | grep -q __vfprintf_chk; then echo "ERROR: musl .so still references __vfprintf_chk"; exit 1; fi
           sha256sum nezha_agent.so | awk '{print $1}' > nezha_agent.so.sha256
           sha256sum nezha_agent_arm64.so | awk '{print $1}' > nezha_agent_arm64.so.sha256
+          sha256sum nezha_agent_musl.so | awk '{print $1}' > nezha_agent_musl.so.sha256
+          sha256sum nezha_agent_arm64_musl.so | awk '{print $1}' > nezha_agent_arm64_musl.so.sha256
           echo "amd64 sha256: $(cat nezha_agent.so.sha256)"
           echo "arm64 sha256: $(cat nezha_agent_arm64.so.sha256)"
+          echo "amd64 musl sha256: $(cat nezha_agent_musl.so.sha256)"
+          echo "arm64 musl sha256: $(cat nezha_agent_arm64_musl.so.sha256)"
 
-          cp nezha_agent.so nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256 $GITHUB_WORKSPACE/
+          cp nezha_agent.so nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256 nezha_agent_musl.so nezha_agent_arm64_musl.so nezha_agent_musl.so.sha256 nezha_agent_arm64_musl.so.sha256 $GITHUB_WORKSPACE/
           cp nezha_agent_arm64.h $GITHUB_WORKSPACE/nezha_agent.h 2>/dev/null || cp nezha_agent.h $GITHUB_WORKSPACE/ 2>/dev/null || true
 
       - name: Commit and Push Compiled SO back to Repo
@@ -75,7 +100,7 @@ jobs:
           cd $GITHUB_WORKSPACE
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add nezha_agent.so nezha_agent.h nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256
+          git add nezha_agent.so nezha_agent.h nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256 nezha_agent_musl.so nezha_agent_arm64_musl.so nezha_agent_musl.so.sha256 nezha_agent_arm64_musl.so.sha256
           if git diff --cached --quiet; then
             echo "no .so changes, nothing to push"
             exit 0
