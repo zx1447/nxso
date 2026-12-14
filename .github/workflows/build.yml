@@ -28,14 +28,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc gcc-aarch64-linux-gnu binutils binutils-aarch64-linux-gnu
-          # musl 交叉工具链（Alpine/musl 环境用，glibc .so 在 musl 上报 __vfprintf_chk symbol not found）
-          cd $RUNNER_TEMP
-          curl -fsSL -o x86_64-linux-musl-cross.tgz https://musl.cc/x86_64-linux-musl-cross.tgz
-          curl -fsSL -o aarch64-linux-musl-cross.tgz https://musl.cc/aarch64-linux-musl-cross.tgz
-          tar xzf x86_64-linux-musl-cross.tgz
-          tar xzf aarch64-linux-musl-cross.tgz
-          $RUNNER_TEMP/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc --version | head -1
-          $RUNNER_TEMP/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc --version | head -1
+
+      - name: Set up Zig (musl 交叉编译用，musl.cc 在 runner 上连不上)
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
 
       - name: Clone nezhahq/agent v2.5.1 (拿全部源码)
         run: |
@@ -63,9 +60,9 @@ jobs:
           GOAMD64=v1 \
           CGO_CFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
           CGO_CXXFLAGS="-O2 -g -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 CC=$RUNNER_TEMP/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_musl.so ./cmd/agent/
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 CC="zig cc -target x86_64-linux-musl" go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_musl.so ./cmd/agent/
 
-          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=$RUNNER_TEMP/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64_musl.so ./cmd/agent/
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC="zig cc -target aarch64-linux-musl" go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64_musl.so ./cmd/agent/
 
           # 自检确认 CGO 初始化函数不含 AVX/BMI 指令
           if objdump -d nezha_agent.so | grep -A 30 -E "<x_cgo_sigaction|<x_cgo_getstackbound|<x_cgo_thread_start" | grep -qE "\b(vmov|vpxor|vzeroupper|vpinsrq|shlx|shrx|sarx|rorx|mulx)\b"; then
@@ -76,8 +73,6 @@ jobs:
           # 删除调试信息和符号表
           strip --strip-unneeded nezha_agent.so
           aarch64-linux-gnu-strip --strip-unneeded nezha_agent_arm64.so
-          $RUNNER_TEMP/x86_64-linux-musl-cross/bin/x86_64-linux-musl-strip --strip-unneeded nezha_agent_musl.so
-          $RUNNER_TEMP/aarch64-linux-musl-cross/bin/aarch64-linux-musl-strip --strip-unneeded nezha_agent_arm64_musl.so
 
           file nezha_agent.so nezha_agent_arm64.so nezha_agent_musl.so nezha_agent_arm64_musl.so
           # musl 版自检：DT_NEEDED 应为 musl libc，且不引用 glibc fortify 符号
