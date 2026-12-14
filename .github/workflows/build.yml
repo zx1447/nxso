@@ -58,8 +58,8 @@ jobs:
 
           # musl 版（Alpine 等 musl libc 环境）：CC 换 musl 交叉 gcc，其余参数与 glibc 版一致
           GOAMD64=v1 \
-          CGO_CFLAGS="-O2 -g -march=x86-64 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
-          CGO_CXXFLAGS="-O2 -g -march=x86-64 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
+          CGO_CFLAGS="-O2 -g -march=x86_64 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
+          CGO_CXXFLAGS="-O2 -g -march=x86_64 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 CC="zig cc -target x86_64-linux-musl" go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_musl.so ./cmd/agent/
 
           CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC="zig cc -target aarch64-linux-musl" go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64_musl.so ./cmd/agent/
