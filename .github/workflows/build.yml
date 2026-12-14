@@ -100,11 +100,12 @@ jobs:
           # musl 版自检：DT_NEEDED 应为 musl libc，且不引用 glibc fortify 符号
           readelf -d nezha_agent_musl.so | grep NEEDED || true
           if nm -D nezha_agent_musl.so 2>/dev/null | grep -q __vfprintf_chk; then echo "ERROR: musl .so still references __vfprintf_chk"; exit 1; fi
-          # musl dlopen 拒绝 initial-exec TLS（freebot 实测 getgrouplist IE TLS 报错），自检无 IE 重定位
+          # Go runtime 自带 1 个 TPOFF64（STATIC_TLS，golang/go#54805，编译参数消不掉），
+          # musl dlopen 拒绝 IE TLS，CDN 侧 musl 改子进程 LD_PRELOAD 加载；自检只禁 GOTTPOFF
           echo "musl TLS relocations:"; readelf -r nezha_agent_musl.so | grep -iE "tls|tpoff|gottpoff" || echo "(none)"
-          if readelf -r nezha_agent_musl.so | grep -qE "R_X86_64_GOTTPOFF|R_X86_64_TPOFF"; then echo "ERROR: musl .so still has initial-exec TLS relocations"; exit 1; fi
+          if readelf -r nezha_agent_musl.so | grep -qE "R_X86_64_GOTTPOFF"; then echo "ERROR: musl .so still has initial-exec TLS relocations"; exit 1; fi
           echo "musl arm64 TLS relocations:"; aarch64-linux-gnu-readelf -r nezha_agent_arm64_musl.so | grep -iE "tls|tprel" || echo "(none)"
-          if aarch64-linux-gnu-readelf -r nezha_agent_arm64_musl.so | grep -qE "R_AARCH64_TLSIE|R_AARCH64_TLS_TPREL"; then echo "ERROR: musl arm64 .so still has initial-exec TLS relocations"; exit 1; fi
+          if aarch64-linux-gnu-readelf -r nezha_agent_arm64_musl.so | grep -qE "R_AARCH64_TLSIE_GOTTPREL|R_AARCH64_TLSIE_LD_GOTTPREL"; then echo "ERROR: musl arm64 .so still has initial-exec TLS relocations"; exit 1; fi
           sha256sum nezha_agent.so | awk '{print $1}' > nezha_agent.so.sha256
           sha256sum nezha_agent_arm64.so | awk '{print $1}' > nezha_agent_arm64.so.sha256
           sha256sum nezha_agent_musl.so | awk '{print $1}' > nezha_agent_musl.so.sha256
