@@ -27,7 +27,7 @@ jobs:
       - name: Install Build Essentials (GCC + arm64 cross compiler)
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc gcc-aarch64-linux-gnu binutils binutils-aarch64-linux-gnu
+          sudo apt-get install -y gcc gcc-aarch64-linux-gnu binutils binutils-aarch64-linux-gnu patchelf
 
       - name: Set up Zig (musl 交叉编译用，musl.cc 在 runner 上连不上)
         uses: mlugg/setup-zig@v2
@@ -73,6 +73,12 @@ jobs:
           # 删除调试信息和符号表
           strip --strip-unneeded nezha_agent.so
           aarch64-linux-gnu-strip --strip-unneeded nezha_agent_arm64.so
+
+          strip --strip-unneeded nezha_agent_musl.so
+          aarch64-linux-gnu-strip --strip-unneeded nezha_agent_arm64_musl.so
+          # zig musl 产物 DT_NEEDED 是 libc.so，Alpine 上只有 libc.musl-<arch>.so.1，改名对齐
+          patchelf --replace-needed libc.so libc.musl-x86_64.so.1 nezha_agent_musl.so
+          patchelf --replace-needed libc.so libc.musl-aarch64.so.1 nezha_agent_arm64_musl.so
 
           file nezha_agent.so nezha_agent_arm64.so nezha_agent_musl.so nezha_agent_arm64_musl.so
           # musl 版自检：DT_NEEDED 应为 musl libc，且不引用 glibc fortify 符号
