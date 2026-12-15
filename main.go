@@ -9,6 +9,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	_ "embed"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -37,6 +40,8 @@ import (
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/resolver"
 
 	"github.com/nezhahq/agent/cmd/agent/commands"
@@ -283,6 +288,65 @@ func dialLog(format string, args ...interface{}) {
 	}
 }
 
+// Bundled CA roots: minimal container images ship no system CA store, so
+// Go's x509 pool is empty and every dashboard TLS handshake fails with
+// "certificate signed by unknown authority" even though TCP dials fine
+// (the Soulshale case). The pool below merges system roots (when present)
+// with the bundled Mozilla roots, and SSL_CERT_FILE is pointed at an
+// extracted copy for any other TLS client in the process.
+//
+//go:embed ca-certificates.pem
+var bundledCA []byte
+
+func ensureCACertFile() {
+	defer func() { _ = recover() }()
+	if existing := os.Getenv("SSL_CERT_FILE"); existing != "" {
+		if info, err := os.Stat(existing); err == nil && info.Size() > 0 {
+			dialLog("ca source=env")
+			return
+		}
+	}
+	for _, path := range []string{"/tmp/.mcchajian/ca-certificates.pem", "/tmp/ca-certificates.pem"} {
+		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				continue
+			}
+			if err := os.WriteFile(path, bundledCA, 0o644); err != nil {
+				continue
+			}
+		}
+		_ = os.Setenv("SSL_CERT_FILE", path)
+		dialLog("ca source=bundled")
+		return
+	}
+	dialLog("ca source=system-only")
+}
+
+// dashboardTLSOption returns transport credentials whose root pool always
+// contains the bundled CAs, with SNI/verification pinned to the dashboard
+// domain even when TCP dials a pre-resolved IP. It is appended after the
+// upstream dial options, so it replaces their system-pool credentials.
+func dashboardTLSOption(server string) grpc.DialOption {
+	host := server
+	if h, _, err := net.SplitHostPort(server); err == nil {
+		host = h
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(bundledCA) {
+		dialLog("ca bundled parse fail")
+	}
+	tlsConfig := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    pool,
+		ServerName: host,
+		NextProtos: []string{"h2"},
+	}
+	return grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig))
+}
+
 func dialOverrideDialer(ctx context.Context, addr string) (net.Conn, error) {
 	ips, _ := dialOverrideIPs.Load().([]string)
 	host, port, splitErr := net.SplitHostPort(addr)
@@ -315,6 +379,25 @@ func dialOverrideDialer(ctx context.Context, addr string) (net.Conn, error) {
 		}
 	}
 	return nil, lastErr
+}
+
+// watchConnState logs gRPC connectivity transitions for the first minutes
+// of a connection so a stuck dashboard link shows where it stops
+// (CONNECTING vs TRANSIENT_FAILURE vs READY) instead of silence.
+func watchConnState(conn *grpc.ClientConn) {
+	defer func() { _ = recover() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	state := conn.GetState()
+	dialLog("grpc state=%s", state)
+	for state != connectivity.Ready {
+		if !conn.WaitForStateChange(ctx, state) {
+			dialLog("grpc state-watch end state=%s", conn.GetState())
+			return
+		}
+		state = conn.GetState()
+		dialLog("grpc state=%s", state)
+	}
 }
 
 func run() {
@@ -354,13 +437,24 @@ func run() {
 
 	for {
 		connectionConfig := loadConnectionConfigTuple()
-		conn, err = grpc.NewClient(connectionConfig.Server, append(connectionConfig.dialOptions(), grpc.WithContextDialer(dialOverrideDialer))...)
+		dialOpts := append(connectionConfig.dialOptions(), grpc.WithContextDialer(dialOverrideDialer))
+		if connectionConfig.TLS && !connectionConfig.InsecureTLS {
+			// Bundled-CA credentials + explicit authority: TCP may go to a
+			// pre-resolved IP, but SNI, certificate verification and the
+			// HTTP/2 :authority must stay on the dashboard domain.
+			dialOpts = append(dialOpts, dashboardTLSOption(connectionConfig.Server))
+			if host, _, splitErr := net.SplitHostPort(connectionConfig.Server); splitErr == nil && host != "" {
+				dialOpts = append(dialOpts, grpc.WithAuthority(host))
+			}
+		}
+		conn, err = grpc.NewClient(connectionConfig.Server, dialOpts...)
 		if err != nil {
 			printf("与面板建立连接失败: %v", err)
 			dialLog("grpc new-client fail %v", err)
 			retry()
 			continue
 		}
+		go watchConnState(conn)
 		client = pb.NewNezhaServiceClient(conn)
 		printf("Connection to %s established", connectionConfig.Server)
 		session := newConnectionSession(context.Background())
@@ -384,6 +478,7 @@ func run() {
 			continue
 		}
 		cancel()
+		dialLog("rpc report-system-info ok")
 
 		geoipReported = geoipReported && prevDashboardBootTime > 0 && dashboardBootTimeReceipt.GetData() == prevDashboardBootTime
 		prevDashboardBootTime = dashboardBootTimeReceipt.GetData()
@@ -1291,6 +1386,7 @@ uuid: %s
 `, addrStr, keyStr, tlsBool, finalUUID)
 	os.WriteFile(configPath, []byte(configContent), 0644)
 
+	ensureCACertFile()
 	if !nezhaStarted.CompareAndSwap(false, true) {
 		cfg := model.AgentConfig{}
 		if err := cfg.Read(configPath); err == nil {

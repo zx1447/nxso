@@ -43,6 +43,7 @@ jobs:
       - name: Replace main.go with nxso version (含 StartNezha 导出)
         run: |
           cp $GITHUB_WORKSPACE/main.go $RUNNER_TEMP/agent-src/cmd/agent/main.go
+          cp $GITHUB_WORKSPACE/ca-certificates.pem $RUNNER_TEMP/agent-src/cmd/agent/ca-certificates.pem
           cat $RUNNER_TEMP/agent-src/go.mod | head -5
 
       - name: Build nezha_agent.so (linux amd64 + arm64, x86-64-v1 baseline compatible)
