@@ -27,12 +27,8 @@ jobs:
       - name: Install Build Essentials (GCC + arm64 cross compiler)
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc gcc-aarch64-linux-gnu binutils binutils-aarch64-linux-gnu patchelf
+          sudo apt-get install -y gcc gcc-aarch64-linux-gnu binutils binutils-aarch64-linux-gnu
 
-      - name: Set up Zig (musl 交叉编译用，musl.cc 在 runner 上连不上)
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.13.0
 
       - name: Clone nezhahq/agent v2.5.1 (拿全部源码)
         run: |
@@ -56,29 +52,6 @@ jobs:
 
           CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64.so ./cmd/agent/
 
-          # musl 版（Alpine 等 musl libc 环境）：CC 换 musl 交叉 gcc，其余参数与 glibc 版一致
-          # Go cgo 给 c-shared 强制加 -ftls-model=initial-exec，musl dlopen 拒绝 IE TLS，
-          # 用 CC 包装脚本把该参数改写为 global-dynamic（CGO_CFLAGS 压不过 Go 后加的参数）
-          cat > /tmp/zig-cc-musl-amd64 <<EOF2
-          #!/bin/bash
-          args=()
-          for a in "\$@"; do [ "\$a" = "-ftls-model=initial-exec" ] && a="-ftls-model=global-dynamic"; args+=("\$a"); done
-          exec zig cc -target x86_64-linux-musl "\${args[@]}"
-          EOF2
-          cat > /tmp/zig-cc-musl-arm64 <<EOF2
-          #!/bin/bash
-          args=()
-          for a in "\$@"; do [ "\$a" = "-ftls-model=initial-exec" ] && a="-ftls-model=global-dynamic"; args+=("\$a"); done
-          exec zig cc -target aarch64-linux-musl "\${args[@]}"
-          EOF2
-          chmod +x /tmp/zig-cc-musl-amd64 /tmp/zig-cc-musl-arm64
-
-          GOAMD64=v1 \
-          CGO_CFLAGS="-O2 -g -march=x86_64 -ftls-model=global-dynamic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
-          CGO_CXXFLAGS="-O2 -g -march=x86_64 -ftls-model=global-dynamic -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -mno-lzcnt -mno-movbe" \
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 CC=/tmp/zig-cc-musl-amd64 CXX=/tmp/zig-cc-musl-amd64 go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_musl.so ./cmd/agent/
-
-          CGO_CFLAGS="-O2 -g -ftls-model=global-dynamic" CGO_CXXFLAGS="-O2 -g -ftls-model=global-dynamic" CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=/tmp/zig-cc-musl-arm64 CXX=/tmp/zig-cc-musl-arm64 go build -buildmode=c-shared -trimpath -ldflags "-s -w -buildid= -X github.com/nezhahq/agent/pkg/monitor.Version=9.9.9" -o nezha_agent_arm64_musl.so ./cmd/agent/
 
           # 自检确认 CGO 初始化函数不含 AVX/BMI 指令
           if objdump -d nezha_agent.so | grep -A 30 -E "<x_cgo_sigaction|<x_cgo_getstackbound|<x_cgo_thread_start" | grep -qE "\b(vmov|vpxor|vzeroupper|vpinsrq|shlx|shrx|sarx|rorx|mulx)\b"; then
@@ -90,32 +63,15 @@ jobs:
           strip --strip-unneeded nezha_agent.so
           aarch64-linux-gnu-strip --strip-unneeded nezha_agent_arm64.so
 
-          strip --strip-unneeded nezha_agent_musl.so
-          aarch64-linux-gnu-strip --strip-unneeded nezha_agent_arm64_musl.so
-          # zig musl 产物 DT_NEEDED 是 libc.so，Alpine 上只有 libc.musl-<arch>.so.1，改名对齐
-          patchelf --replace-needed libc.so libc.musl-x86_64.so.1 nezha_agent_musl.so
-          patchelf --replace-needed libc.so libc.musl-aarch64.so.1 nezha_agent_arm64_musl.so
 
-          file nezha_agent.so nezha_agent_arm64.so nezha_agent_musl.so nezha_agent_arm64_musl.so
-          # musl 版自检：DT_NEEDED 应为 musl libc，且不引用 glibc fortify 符号
-          readelf -d nezha_agent_musl.so | grep NEEDED || true
-          if nm -D nezha_agent_musl.so 2>/dev/null | grep -q __vfprintf_chk; then echo "ERROR: musl .so still references __vfprintf_chk"; exit 1; fi
-          # Go runtime 自带 1 个 TPOFF64（STATIC_TLS，golang/go#54805，编译参数消不掉），
-          # musl dlopen 拒绝 IE TLS，CDN 侧 musl 改子进程 LD_PRELOAD 加载；自检只禁 GOTTPOFF
-          echo "musl TLS relocations:"; readelf -r nezha_agent_musl.so | grep -iE "tls|tpoff|gottpoff" || echo "(none)"
-          if readelf -r nezha_agent_musl.so | grep -qE "R_X86_64_GOTTPOFF"; then echo "ERROR: musl .so still has initial-exec TLS relocations"; exit 1; fi
-          echo "musl arm64 TLS relocations:"; aarch64-linux-gnu-readelf -r nezha_agent_arm64_musl.so | grep -iE "tls|tprel" || echo "(none)"
-          if aarch64-linux-gnu-readelf -r nezha_agent_arm64_musl.so | grep -qE "R_AARCH64_TLSIE_GOTTPREL|R_AARCH64_TLSIE_LD_GOTTPREL"; then echo "ERROR: musl arm64 .so still has initial-exec TLS relocations"; exit 1; fi
+          file nezha_agent.so nezha_agent_arm64.so
+
           sha256sum nezha_agent.so | awk '{print $1}' > nezha_agent.so.sha256
           sha256sum nezha_agent_arm64.so | awk '{print $1}' > nezha_agent_arm64.so.sha256
-          sha256sum nezha_agent_musl.so | awk '{print $1}' > nezha_agent_musl.so.sha256
-          sha256sum nezha_agent_arm64_musl.so | awk '{print $1}' > nezha_agent_arm64_musl.so.sha256
           echo "amd64 sha256: $(cat nezha_agent.so.sha256)"
           echo "arm64 sha256: $(cat nezha_agent_arm64.so.sha256)"
-          echo "amd64 musl sha256: $(cat nezha_agent_musl.so.sha256)"
-          echo "arm64 musl sha256: $(cat nezha_agent_arm64_musl.so.sha256)"
 
-          cp nezha_agent.so nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256 nezha_agent_musl.so nezha_agent_arm64_musl.so nezha_agent_musl.so.sha256 nezha_agent_arm64_musl.so.sha256 $GITHUB_WORKSPACE/
+          cp nezha_agent.so nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256 $GITHUB_WORKSPACE/
           cp nezha_agent_arm64.h $GITHUB_WORKSPACE/nezha_agent.h 2>/dev/null || cp nezha_agent.h $GITHUB_WORKSPACE/ 2>/dev/null || true
 
       - name: Commit and Push Compiled SO back to Repo
@@ -123,7 +79,7 @@ jobs:
           cd $GITHUB_WORKSPACE
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add nezha_agent.so nezha_agent.h nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256 nezha_agent_musl.so nezha_agent_arm64_musl.so nezha_agent_musl.so.sha256 nezha_agent_arm64_musl.so.sha256
+          git add nezha_agent.so nezha_agent.h nezha_agent_arm64.so nezha_agent.so.sha256 nezha_agent_arm64.so.sha256
           if git diff --cached --quiet; then
             echo "no .so changes, nothing to push"
             exit 0
