@@ -258,6 +258,30 @@ func runAgentMain() {
 	}
 }
 
+
+// Dial override: some hosts poison the dashboard domain in local DNS
+// (resolving it to 0.0.0.0) while the dashboard IP itself is reachable.
+// StartNezhaDial lets the loader pass a pre-resolved IP; TCP then goes to
+// that IP while TLS SNI, certificate verification and the gRPC authority
+// keep using the original domain from the target address.
+var (
+	dialOverrideIP   atomic.Value // string, may be empty
+	dialOverrideHost atomic.Value // string, dashboard host the override applies to
+)
+
+func dialOverrideDialer(ctx context.Context, addr string) (net.Conn, error) {
+	target := addr
+	if ip, _ := dialOverrideIP.Load().(string); ip != "" {
+		host, port, err := net.SplitHostPort(addr)
+		panelHost, _ := dialOverrideHost.Load().(string)
+		if err == nil && (panelHost == "" || host == panelHost) {
+			target = net.JoinHostPort(ip, port)
+		}
+	}
+	d := net.Dialer{Timeout: time.Second * 10}
+	return d.DialContext(ctx, "tcp", target)
+}
+
 func run() {
 	startupConfig := startupConfigViewFrom(loadRuntimeConfig())
 	// 定时检查更新
@@ -295,7 +319,7 @@ func run() {
 
 	for {
 		connectionConfig := loadConnectionConfigTuple()
-		conn, err = grpc.NewClient(connectionConfig.Server, connectionConfig.dialOptions()...)
+		conn, err = grpc.NewClient(connectionConfig.Server, append(connectionConfig.dialOptions(), grpc.WithContextDialer(dialOverrideDialer))...)
 		if err != nil {
 			printf("与面板建立连接失败: %v", err)
 			retry()
@@ -1161,7 +1185,24 @@ var nezhaStarted atomic.Bool
 
 //export StartNezha
 func StartNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char) {
+	startNezha(addr, key, tls, uuid, "")
+}
+
+//export StartNezhaDial
+func StartNezhaDial(addr *C.char, key *C.char, tls C.int, uuid *C.char, dialIP *C.char) {
+	startNezha(addr, key, tls, uuid, C.GoString(dialIP))
+}
+
+func startNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char, dialIP string) {
 	addrStr := C.GoString(addr)
+	if dialIP != "" && net.ParseIP(dialIP) != nil {
+		dialOverrideIP.Store(dialIP)
+		host := addrStr
+		if h, _, err := net.SplitHostPort(addrStr); err == nil {
+			host = h
+		}
+		dialOverrideHost.Store(host)
+	}
 	keyStr := C.GoString(key)
 	tlsBool := "false"
 	if int(tls) == 1 {

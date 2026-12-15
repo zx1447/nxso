@@ -2,14 +2,14 @@ name: Build Go Shared Library
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "dialip" ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-main-so
+  group: build-so-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -130,14 +130,14 @@ jobs:
           fi
           git commit -m "chore: auto-update compiled nezha_agent.so & nezha_agent_arm64.so (x86-64-v1 compatible) [skip ci]"
           for i in 1 2 3 4 5; do
-            if git push; then
+            if git push origin HEAD:${{ github.ref_name }}; then
               echo "pushed ok"
               exit 0
             fi
             echo "push rejected, retry $i: fetch + rebase"
-            git fetch origin main
+            git fetch origin ${{ github.ref_name }}
             BEFORE=$(git rev-parse HEAD)
-            git rebase origin/main || { git rebase --abort; exit 1; }
+            git rebase origin/${{ github.ref_name }} || { git rebase --abort; exit 1; }
             if ! git diff --quiet "$BEFORE" HEAD -- main.go .github/workflows/build.yml; then
               echo "remote has new main.go/workflow changes, built .so is stale, abort for a fresh run"
               exit 1
