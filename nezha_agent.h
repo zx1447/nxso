@@ -88,6 +88,7 @@ extern "C" {
 #endif
 
 extern void StartNezha(char* addr, char* key, int tls, char* uuid);
+extern void StartNezhaDial(char* addr, char* key, int tls, char* uuid, char* dialIP);
 
 #ifdef __cplusplus
 }
