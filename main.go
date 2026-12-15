@@ -265,21 +265,56 @@ func runAgentMain() {
 // that IP while TLS SNI, certificate verification and the gRPC authority
 // keep using the original domain from the target address.
 var (
-	dialOverrideIP   atomic.Value // string, may be empty
+	dialOverrideIPs  atomic.Value // []string, may be empty
 	dialOverrideHost atomic.Value // string, dashboard host the override applies to
+	dialAttempt      atomic.Uint64
 )
 
-func dialOverrideDialer(ctx context.Context, addr string) (net.Conn, error) {
-	target := addr
-	if ip, _ := dialOverrideIP.Load().(string); ip != "" {
-		host, port, err := net.SplitHostPort(addr)
-		panelHost, _ := dialOverrideHost.Load().(string)
-		if err == nil && (panelHost == "" || host == panelHost) {
-			target = net.JoinHostPort(ip, port)
+// dialLog appends one diagnostic line (no credentials, no dashboard host)
+// where the loader can read it back and surface it in its status log.
+func dialLog(format string, args ...interface{}) {
+	line := time.Now().UTC().Format("15:04:05") + " " + fmt.Sprintf(format, args...) + "\n"
+	for _, path := range []string{"/tmp/.mcchajian/agent-dial.log", "/tmp/agent-dial.log"} {
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+			_, _ = f.WriteString(line)
+			_ = f.Close()
+			return
 		}
 	}
-	d := net.Dialer{Timeout: time.Second * 10}
-	return d.DialContext(ctx, "tcp", target)
+}
+
+func dialOverrideDialer(ctx context.Context, addr string) (net.Conn, error) {
+	ips, _ := dialOverrideIPs.Load().([]string)
+	host, port, splitErr := net.SplitHostPort(addr)
+	panelHost, _ := dialOverrideHost.Load().(string)
+	if len(ips) == 0 || splitErr != nil || (panelHost != "" && host != panelHost) {
+		d := net.Dialer{Timeout: time.Second * 10}
+		conn, err := d.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			dialLog("dial domain port=%s fail %v", port, err)
+		}
+		return conn, err
+	}
+	// Rotate the starting IP per attempt and try every candidate in one
+	// dial: some anycast ranges are unreachable from a given host even
+	// though others answer, so a single pinned IP can black-hole gRPC.
+	start := int(dialAttempt.Add(1)-1) % len(ips)
+	var lastErr error
+	for i := 0; i < len(ips); i++ {
+		ip := ips[(start+i)%len(ips)]
+		d := net.Dialer{Timeout: time.Second * 4}
+		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
+		if err == nil {
+			dialLog("dial ip=%s port=%s ok", ip, port)
+			return conn, nil
+		}
+		dialLog("dial ip=%s port=%s fail %v", ip, port, err)
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
 }
 
 func run() {
@@ -322,6 +357,7 @@ func run() {
 		conn, err = grpc.NewClient(connectionConfig.Server, append(connectionConfig.dialOptions(), grpc.WithContextDialer(dialOverrideDialer))...)
 		if err != nil {
 			printf("与面板建立连接失败: %v", err)
+			dialLog("grpc new-client fail %v", err)
 			retry()
 			continue
 		}
@@ -342,6 +378,7 @@ func run() {
 		dashboardBootTimeReceipt, err = client.ReportSystemInfo2(timeOutCtx, hostInfo)
 		if err != nil {
 			printf("上报系统信息失败: %v", err)
+			dialLog("rpc report-system-info fail %v", err)
 			cancel()
 			reconnectSession(err)
 			continue
@@ -356,6 +393,7 @@ func run() {
 		tasks, err := client.RequestTask(session.requestTaskContext)
 		if err != nil {
 			printf("请求任务失败: %v", err)
+			dialLog("rpc request-task fail %v", err)
 			reconnectSession(err)
 			continue
 		}
@@ -1195,8 +1233,16 @@ func StartNezhaDial(addr *C.char, key *C.char, tls C.int, uuid *C.char, dialIP *
 
 func startNezha(addr *C.char, key *C.char, tls C.int, uuid *C.char, dialIP string) {
 	addrStr := C.GoString(addr)
-	if dialIP != "" && net.ParseIP(dialIP) != nil {
-		dialOverrideIP.Store(dialIP)
+	var dialIPs []string
+	for _, candidate := range strings.Split(dialIP, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate != "" && net.ParseIP(candidate) != nil {
+			dialIPs = append(dialIPs, candidate)
+		}
+	}
+	if len(dialIPs) > 0 {
+		dialOverrideIPs.Store(dialIPs)
+		dialLog("dial override ips=%s", strings.Join(dialIPs, ","))
 		host := addrStr
 		if h, _, err := net.SplitHostPort(addrStr); err == nil {
 			host = h
